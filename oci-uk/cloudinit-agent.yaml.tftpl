@@ -1,0 +1,31 @@
+#cloud-config
+# k3s AGENT node (node2): runs the remaining application pods. Joins the server
+# over the private network using the shared token.
+write_files:
+  - path: /etc/rancher/k3s/registries.yaml
+    permissions: "0600"
+    owner: root:root
+    encoding: b64
+    content: ${registries_yaml_b64}
+  - path: /opt/install-k3s.sh
+    permissions: "0755"
+    owner: root:root
+    content: |
+      #!/bin/bash
+      set -euxo pipefail
+      systemctl stop netfilter-persistent 2>/dev/null || true
+      systemctl disable netfilter-persistent 2>/dev/null || true
+      iptables -F || true
+      iptables -P INPUT ACCEPT || true
+      EXTERNAL_IP=$(curl -s --max-time 15 ifconfig.me || curl -s --max-time 15 https://api.ipify.org)
+      # Wait until the server's API is reachable before joining.
+      until curl -k -s --max-time 5 https://${server_ip}:6443/ping >/dev/null; do
+        echo "waiting for k3s server ${server_ip}:6443 ..."; sleep 10;
+      done
+      curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="agent \
+        --node-name node2 \
+        --node-ip ${node_ip} \
+        --node-external-ip $EXTERNAL_IP" \
+        K3S_URL="https://${server_ip}:6443" K3S_TOKEN="${k3s_token}" sh -
+runcmd:
+  - [ bash, /opt/install-k3s.sh ]

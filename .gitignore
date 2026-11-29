@@ -1,0 +1,23 @@
+# NEVER commit credentials or state
+oracle_cred.env
+new_oracle_cred.env
+*.pem
+secrets.txt
+*.tfvars
+kubeconfig
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+
+# Terraform working dirs & caches
+.terraform/
+*.tfplan
+tfplan
+crash.log
+
+# SSH keys generated for OCI
+oci-uk/ssh_key
+oci-uk/ssh_key.pub
+
+# IDE
+.idea/

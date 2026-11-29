@@ -1,0 +1,37 @@
+#cloud-config
+# k3s SERVER node (node1): control plane (api-server, scheduler, controller,
+# SQLite datastore) + schedulable for app pods. containerd + flannel + kubelet,
+# same as upstream k8s, minus the heavy etcd.
+write_files:
+  - path: /etc/rancher/k3s/registries.yaml
+    permissions: "0600"
+    owner: root:root
+    encoding: b64
+    content: ${registries_yaml_b64}
+  - path: /opt/install-k3s.sh
+    permissions: "0755"
+    owner: root:root
+    content: |
+      #!/bin/bash
+      set -euxo pipefail
+      # OCI's Ubuntu image ships host iptables REJECT rules that block k3s pod
+      # traffic and NodePorts. The OCI security list is our firewall, so relax
+      # the stale host firewall before installing.
+      systemctl stop netfilter-persistent 2>/dev/null || true
+      systemctl disable netfilter-persistent 2>/dev/null || true
+      iptables -F || true
+      iptables -P INPUT ACCEPT || true
+      EXTERNAL_IP=$(curl -s --max-time 15 ifconfig.me || curl -s --max-time 15 https://api.ipify.org)
+      curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="server \
+        --disable traefik \
+        --write-kubeconfig-mode 644 \
+        --node-name node1 \
+        --node-ip ${node_ip} \
+        --advertise-address ${node_ip} \
+        --node-external-ip $EXTERNAL_IP \
+        --tls-san $EXTERNAL_IP \
+        --flannel-backend=vxlan \
+        --cluster-cidr ${pod_cidr} \
+        --service-cidr ${service_cidr}" K3S_TOKEN="${k3s_token}" sh -
+runcmd:
+  - [ bash, /opt/install-k3s.sh ]
