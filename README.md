@@ -23,10 +23,16 @@ The project is split into **independent service repositories** plus this
 ~/payment-service/                   # Payment service repo (Python/Flask) + its own Postgres
 
 ~/microservices-infra/   (THIS DIRECTORY — infra only)
-├── oci-uk/                   # Terraform: the live cluster (OCI, UK London, k3s on 2 Arm nodes)
+├── oci-uk/                   # Terraform: the retired cluster (OCI, UK London, k3s on 2 Arm nodes)
 │   ├── providers.tf / variables.tf / network.tf / compute.tf / registry.tf
 │   ├── outputs.tf             # SSH / kubeconfig / OCIR hints
 │   └── terraform.tfvars       # real credentials — gitignored, not committed
+├── aws-ap-southeast-2/        # Terraform: the LIVE cluster (AWS, Sydney, k3s on 2 x86_64 EC2 nodes)
+│   ├── providers.tf / variables.tf / network.tf / iam.tf / compute.tf
+│   ├── imports.tf              # `import` blocks mapping every resource to the real AWS object
+│   │                            # (these were created by hand in the console, then captured
+│   │                            # here so Terraform can *adopt* them without recreating anything)
+│   └── outputs.tf               # SSH / kubeconfig hints
 └── README.md                 # this file
 ```
 ---
@@ -44,41 +50,60 @@ The project is split into **independent service repositories** plus this
   only routes traffic to healthy pods and restarts broken ones.
 - **Resource requests/limits** — every container is sized, enabling the cluster
   autoscaler and preventing noisy‑neighbour problems.
+- **Sealed Secrets** — `auth-db-credentials`, `payment-db-credentials` and
+  `dockerhub-creds` in `microservices`, plus `alertmanager-kps-config` and
+  `grafana-admin` in `monitoring`, are committed to Git encrypted and decrypted
+  in-cluster by `sealed-secrets-controller` (kube-system). They were re-sealed
+  against the new AWS cluster's sealing key after migrating off OCI.
+- **GitOps via ArgoCD** — `auth-service`, `payment-service`,
+  `microservices-frontend-service`, `kube-prometheus-stack` and
+  `monitoring-extras` are all deployed as ArgoCD Applications (`argocd`
+  namespace), synced straight from each service's own repo.
 
 ---
 
-## 4. The live infrastructure — OCI (`oci-uk/`)
+## 4. The live infrastructure — AWS (`aws-ap-southeast-2/`)
 
-`oci-uk/` provisions, in **OCI UK London (`uk-london-1`)**, Always Free tier:
+The cluster moved from OCI to **AWS `ap-southeast-2` (Sydney)**, provisioned by
+hand through the AWS console and then codified here with Terraform so the repo
+matches reality. **This Terraform has never been applied and is not meant to
+create anything** — every resource has a matching `import` block in
+`imports.tf` so a future `terraform apply` only *adopts* the existing
+infrastructure into state (`terraform plan` currently reports `20 to import, 1
+to add (a no-op main-route-table confirmation), 0 to change, 0 to destroy`).
 
-- **VCN + public subnet** (`network.tf`).
-- **Two Ampere A1 (Arm) instances running k3s** (`compute.tf`): `node1`
-  (k3s server / control plane) and `node2` (k3s agent), 2 OCPU / 12 GB each —
-  exactly fills the 4 OCPU / 24 GB Always Free envelope. Bootstrapped via
-  cloud-init templates.
-- **Outputs** (`outputs.tf`) — SSH one-liners, the kubeconfig-fetch command
+- **VPC** `vpc-0a833ff542b971b88` (`10.0.0.0/16`, tag `Nandul-VPC-for-k3s`) with
+  an Internet Gateway, a public subnet for the nodes (`10.0.1.0/24`,
+  `my-subnet-01`) and two extra subnets reserved for a future RDS instance.
+- **Security groups**: `Nandul-DevOps-Project-security-policies` (22, 443, 80,
+  6443, 30000-32767 + all-traffic-from-self) is what the nodes actually use;
+  `new-for-rds`, `ecsALBexternal` and `authTaskInternalSecurityGroup` are
+  leftovers from an ECS/RDS console experiment, captured so nothing in the
+  account is left undocumented.
+- **Two EC2 nodes running k3s** (`compute.tf`): `k3s-control-plane`
+  (`m7i-flex.large`, Ubuntu 24.04 noble, IAM role `ec2-desribe-role` for
+  read-only EC2 describe calls) and `k3s-worker-node` (same shape/AMI). k3s
+  itself was installed by hand (not via cloud-init, unlike the old OCI setup).
+- **Elastic IP** pinned to the control-plane node so `~/.kube/config`'s server
+  address survives stop/start cycles.
+- **Outputs** (`outputs.tf`) — SSH one-liners, the kubeconfig-fetch command.
 
-
-### Stand it up / tear it down
+### Verifying the match (no `apply` needed)
 
 ```bash
-cd oci-uk
+cd aws-ap-southeast-2
 terraform init
-terraform plan
-terraform apply
-
-# fetch kubeconfig (see the fetch_kubeconfig_hint output for the exact command)
-terraform output -raw fetch_kubeconfig_hint
-export KUBECONFIG=$PWD/kubeconfig
-kubectl get nodes -o wide
+terraform validate
+terraform plan        # dry run only — review the diff, never `terraform apply`
 ```
 
-Required inputs (`oci-uk/terraform.tfvars`, gitignored — not committed):
-`tenancy_ocid`, `user_ocid`, `compartment_ocid`, `fingerprint`,
-`private_key_path`, `region`, plus optional sizing/CIDR overrides documented in
-`variables.tf`.
-
----
+```bash
+# Confirm what's actually running, independent of Terraform:
+export KUBECONFIG=~/.kube/config
+kubectl get nodes -o wide
+kubectl get all -n microservices
+kubectl get sealedsecrets -A
+```
 
 ## 5. Quick local test (no cloud)
 
@@ -99,3 +124,9 @@ docker-compose up -d --build
 `oci-uk/terraform.tfstate*` contain **real credentials and cluster access**.
 They are already in `.gitignore` — double check `git status` is clean of them
 before every commit, and rotate anything that has ever been exposed.
+
+`aws-ap-southeast-2/` authenticates via the AWS CLI's default credential chain
+(no access keys in the repo). `*.tfstate*` and `.terraform/` are gitignored
+there too — once you do run `terraform apply` to import, treat the resulting
+state file like a credential.
+
