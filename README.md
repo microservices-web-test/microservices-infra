@@ -29,9 +29,7 @@ The project is split into **independent service repositories** plus this
 │   └── terraform.tfvars       # real credentials — gitignored, not committed
 ├── aws-ap-southeast-2/        # Terraform: the LIVE cluster (AWS, Sydney, k3s on 2 x86_64 EC2 nodes)
 │   ├── providers.tf / variables.tf / network.tf / iam.tf / compute.tf
-│   ├── imports.tf              # `import` blocks mapping every resource to the real AWS object
-│   │                            # (these were created by hand in the console, then captured
-│   │                            # here so Terraform can *adopt* them without recreating anything)
+│   ├── imports.tf              
 │   └── outputs.tf               # SSH / kubeconfig hints
 └── README.md                 # this file
 ```
@@ -63,14 +61,6 @@ The project is split into **independent service repositories** plus this
 ---
 
 ## 4. The live infrastructure — AWS (`aws-ap-southeast-2/`)
-
-The cluster moved from OCI to **AWS `ap-southeast-2` (Sydney)**, provisioned by
-hand through the AWS console and then codified here with Terraform so the repo
-matches reality. **This Terraform has never been applied and is not meant to
-create anything** — every resource has a matching `import` block in
-`imports.tf` so a future `terraform apply` only *adopts* the existing
-infrastructure into state (`terraform plan` currently reports `20 to import, 1
-to add (a no-op main-route-table confirmation), 0 to change, 0 to destroy`).
 
 - **VPC** `vpc-0a833ff542b971b88` (`10.0.0.0/16`, tag `Nandul-VPC-for-k3s`) with
   an Internet Gateway, a public subnet for the nodes (`10.0.1.0/24`,
